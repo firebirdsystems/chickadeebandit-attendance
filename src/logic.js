@@ -128,7 +128,7 @@ export function headcount(records, eventId) {
 
 // `pruneableSeriesEventIds` lived here: it decided which of a series' future
 // events to DELETE by asking whether the PAGE'S CACHE held a record for them.
-// That cache is loaded with `LIMIT 300` on events and an UNORDERED `LIMIT 3000`
+// That cache was loaded with `LIMIT 300` on events and an UNORDERED `LIMIT 3000`
 // on records, so an event whose attendance records fell outside the truncated
 // window read as unmarked — and was deleted, taking the records that proved
 // otherwise with it. Both sides are now queried from the DB scoped to the one
@@ -306,4 +306,24 @@ export function buildCalendarEvents(events, todayIso) {
     })
     .sort((a, b) => String(a.start).localeCompare(String(b.start)))
     .slice(0, CALENDAR_EXPORT_MAX_EVENTS);
+}
+
+/**
+ * The marks for the sessions the page holds. `whole()` asks for every mark at
+ * once; the hub refuses a read of more than 5,000 rows or 2 MB (HTTP 413), and
+ * then `forEvents(ids)` is asked for the marks of a slice of `eventIds` at a
+ * time. A slice that is itself too large is asked for again at half the size.
+ */
+export async function readRecords(whole, eventIds, forEvents) {
+  try { return await whole(); } catch (err) { if (err?.status !== 413) throw err; }
+  const rows = [];
+  for (let at = 0, size = MAX_BOUND_PARAMS; at < eventIds.length;) {
+    try { rows.push(...await forEvents(eventIds.slice(at, at + size))); } catch (err) {
+      if (err?.status !== 413 || size <= 1) throw err;
+      size = Math.floor(size / 2);
+      continue;
+    }
+    at += size;
+  }
+  return rows;
 }

@@ -135,7 +135,7 @@ const hubDay = () => new Date(`${hubToday()}T12:00:00`);
 import {
   statusMeta, nextStatus, splitEvents, recordsByMember, isAttended,
   memberSummary, headcount, WEEKDAYS, occurrencesForSeries, seriesLabel,
-  chunkIds, searchableFields, buildCalendarEvents,
+  chunkIds, readRecords, searchableFields, buildCalendarEvents,
   takesAttendance, managesSchedule, canMark,
 } from "./logic.js";
 
@@ -189,7 +189,7 @@ async function db(sql, params = []) {
     body: JSON.stringify({ sql, params }),
   });
   const json = await res.json().catch(() => null);
-  if (!res.ok || !json || typeof json !== "object" || json.error) throw new Error(json?.error || "That could not be saved");
+  if (!res.ok || !json || typeof json !== "object" || json.error) throw Object.assign(new Error(json?.error || "That could not be saved"), { status: res.status });
   return json;
 }
 
@@ -237,13 +237,21 @@ async function loadData() {
     ];
     return;
   }
+  const eventsRead = db("SELECT id, title, kind, event_date, start_time, location, notes, series_id, created_by, created_at FROM app_attendance__events ORDER BY event_date DESC LIMIT 300");
+  const recordsRead = (async () => {
+    const whole = db("SELECT id, event_id, member_id, status, note, recorded_by, created_at FROM app_attendance__records");
+    whole.catch(() => {}); // reported by readRecords, once the events are in
+    const ids = ((await eventsRead).rows ?? []).map((ev) => ev.id);
+    return readRecords(async () => (await whole).rows, ids, async (some) =>
+      (await db(`SELECT id, event_id, member_id, status, note, recorded_by, created_at FROM app_attendance__records WHERE event_id IN (${some.map(() => "?").join(",")})`, some)).rows);
+  })();
   const [e, r, s] = await Promise.all([
-    db("SELECT id, title, kind, event_date, start_time, location, notes, series_id, created_by, created_at FROM app_attendance__events ORDER BY event_date DESC LIMIT 300"),
-    db("SELECT id, event_id, member_id, status, note, recorded_by, created_at FROM app_attendance__records LIMIT 3000"),
+    eventsRead,
+    recordsRead,
     db("SELECT id, title, kind, weekday, interval_weeks, start_time, location, notes, start_date, end_date, active, created_by, created_at FROM app_attendance__series ORDER BY created_at DESC LIMIT 100"),
   ]);
   events = e.rows ?? [];
-  records = r.rows ?? [];
+  records = r ?? [];
   series = s.rows ?? [];
 }
 
@@ -441,10 +449,9 @@ async function ensureSeriesEvents() {
  * Delete a series' future, still-unmarked events.
  *
  * Every input is re-queried scoped to the series rather than read from the
- * page's caches. `events` is loaded with LIMIT 300 and `records` with an
- * UNORDERED LIMIT 3000, so an event whose attendance records fell outside that
- * truncated window looked unmarked here — and was deleted, taking the records
- * that proved otherwise with it.
+ * page's caches. Those hold the newest 300 events and may be older than a mark
+ * another leader has made since: an event that looks unmarked here only for
+ * that would be deleted, taking its records with it.
  *
  * The hub's row-policy rewriter rejects referencing the governed records table
  * inside a subquery of a statement targeting events, so this is two reads and a
